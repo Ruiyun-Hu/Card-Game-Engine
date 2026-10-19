@@ -17,7 +17,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Calls OpenRouter for an AI suggestion; the game validates and selects the card. */
-public final class OpenRouterClient {
+public final class OpenRouterClient implements LlmCardAdvisor {
     private static final String API_URL = "https://openrouter.ai/api/v1/chat/completions";
     private static final MediaType JSON = MediaType.parse("application/json");
     private static final Pattern CARD_PATTERN = Pattern.compile(
@@ -28,11 +28,22 @@ public final class OpenRouterClient {
     private final String apiKey;
     private final String model;
     private final OkHttpClient client;
+    private volatile String lastStatus = "NOT_REQUESTED";
+
+    /** Safe diagnostics: never includes credentials, request bodies, or provider response text. */
+    public String getLastStatus() { return lastStatus; }
+
+    private Optional<String> unavailable(String status) {
+        lastStatus = status;
+        System.err.println("[AI] " + status + "; using heuristic fallback.");
+        return Optional.empty();
+    }
 
     public OpenRouterClient(String apiKey, String model, int timeoutMs) {
         this.apiKey = apiKey;
         this.model = model;
         this.client = new OkHttpClient.Builder()
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                 .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                 .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                 .build();
@@ -40,7 +51,14 @@ public final class OpenRouterClient {
 
     public Optional<String> suggestCard(List<String> hand, String trump, String lead,
                                         List<String> played, int[] scores) {
-        if (apiKey == null || apiKey.isBlank()) return Optional.empty();
+        return suggestCard(hand, trump, lead, played, scores, "NORMAL", null, hand, List.of());
+    }
+
+    public Optional<String> suggestCard(List<String> hand, String trump, String lead,
+            List<String> played, int[] scores, String mode, String wizardRank,
+            List<String> legal, List<String> history) {
+        if (Boolean.parseBoolean(System.getenv("WHIST_AI_DISABLED"))) return unavailable("DISABLED");
+        if (apiKey == null || apiKey.isBlank()) return unavailable("MISSING_KEY");
         try {
             JsonObject body = new JsonObject();
             body.addProperty("model", model);
@@ -56,7 +74,15 @@ public final class OpenRouterClient {
             messages.add(system);
             JsonObject user = new JsonObject();
             user.addProperty("role", "user");
-            user.addProperty("content", "hand=" + String.join(",", hand));
+            user.addProperty("content", "mode=" + mode + ";trump=" + trump + ";lead=" + lead + ";wizardRank=" + wizardRank
+                    + ";hand=" + hand + ";legal=" + legal + ";currentTrick=" + played
+                    + ";history=" + history + ";scores=" + java.util.Arrays.toString(scores)
+                    + ". Choose only from legal. Ranks descend A,K,Q,J,10,9,8,7,6,5,4,3,2. Trump beats lead; lead beats other suits."
+                    + " In THRONE_BREAKER only, non-trump wizard-rank cards beat trump; last wizard wins."
+                    + " In THRONE_BREAKER only, four suits in a completed trick cancel all effects: highest rank wins, last on ties."
+                    + " Prefer the weakest card that beats the current trick; if none wins, discard the weakest legal card."
+                    + " When leading, prefer the weakest card. Conserve stronger cards using the public history."
+                    + " Card strength: wizard > trump > lead > other, then rank; equal strength ties prefer the earlier suit in SPADES,HEARTS,DIAMONDS,CLUBS.");
             messages.add(user);
             body.add("messages", messages);
 
@@ -67,13 +93,24 @@ public final class OpenRouterClient {
                     .post(RequestBody.create(body.toString(), JSON))
                     .build();
             try (Response response = client.newCall(request).execute()) {
-                if (!response.isSuccessful() || response.body() == null) return Optional.empty();
-                return parseSuggestedCard(response.body().string());
+                if (!response.isSuccessful()) {
+                    String error = response.body() == null ? "" : response.body().string();
+                    // Inspect locally, but never log provider text (which may contain request data).
+                    boolean policyBlocked = error.contains("ZDR violation")
+                            || error.contains("guardrail restrictions and data policy");
+                    return unavailable("HTTP_" + response.code() + (policyBlocked ? "_ACCOUNT_DATA_POLICY" : ""));
+                }
+                if (response.body() == null) return unavailable("EMPTY_BODY");
+                Optional<String> suggestion = parseSuggestedCard(response.body().string());
+                if (suggestion.isEmpty()) return unavailable("NO_CARD_IN_RESPONSE");
+                if (!legal.contains(suggestion.get()) || !hand.contains(suggestion.get()))
+                    return unavailable("ILLEGAL_SUGGESTION");
+                lastStatus = "SUCCESS";
+                return suggestion;
             }
-        } catch (Exception ignored) {
-            // The game continues with the random-card fallback.
+        } catch (Exception exception) {
+            return unavailable("REQUEST_FAILED_" + exception.getClass().getSimpleName());
         }
-        return Optional.empty();
     }
 
     /** Extracts a card without assuming that every provider returns the same content shape. */

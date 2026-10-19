@@ -4,6 +4,7 @@ import ch.aplu.jcardgame.*;
 import ch.aplu.jgamegrid.*;
 import game.ai.EnvironmentFile;
 import game.ai.OpenRouterClient;
+import game.ai.LlmCardAdvisor;
 
 import java.awt.Color;
 import java.awt.Font;
@@ -78,11 +79,11 @@ public class Game extends CardGame {
   private final Suit configuredTrump;
   private final int configuredLeadPlayer;
   private final String dealCardsSpec;
-  private final java.util.Map<Integer, Rank> wizardRanks = new java.util.HashMap<>();
+  private final Map<Integer, Rank> wizardRanks = new HashMap<>();
   private final String[] playerTypes = new String[nbPlayers];
-  private final OpenRouterClient openRouterClient;
+  private final LlmCardAdvisor openRouterClient;
   private int aiRequestedRound = -1;
-  private final java.util.List<String> currentPlayedCards = new java.util.ArrayList<>();
+  private final List<String> currentPlayedCards = new ArrayList<>();
   private Hand[] hands;
   private boolean handsInitialised;
   private boolean cardListenerInstalled;
@@ -99,7 +100,7 @@ public class Game extends CardGame {
   };
   private final Actor[] playerLabelActors = {null, null, null, null};
   private Actor wizardLabelActor;
-  private final java.util.Map<Integer, java.util.Deque<String>> scriptedMoves = new java.util.HashMap<>();
+  private final Map<Integer, Deque<String>> scriptedMoves = new HashMap<>();
 
   public void setStatus(String string) { setStatusText(string); }
   
@@ -121,7 +122,15 @@ private void updateScore(int player) {
 	addActor(scoreActors[player], scoreLocations[player]);
 }
 
-private Card selected;
+private volatile Card selected;
+private volatile List<Card> humanLegal = List.of();
+private final GameRules rules;
+private final HeuristicBot[] bots = new HeuristicBot[4];
+private final HeuristicBot fallback = new HeuristicBot("NAIVE", "EFFICIENT");
+private final List<Card> trickCards = new ArrayList<>();
+private final List<String> history = new ArrayList<>();
+private Rank activeWizard;
+private Actor trumpActor;
 
 private void initRound() {
          boolean firstDeal = !handsInitialised;
@@ -141,9 +150,17 @@ private void initRound() {
 		if (!cardListenerInstalled) {
 		CardListener cardListener = new CardAdapter()  // Human Player plays card
 			    {
-			      public void leftDoubleClicked(Card card) { selected = card; hands[0].setTouchEnabled(false); }
+			      public void leftDoubleClicked(Card card) {
+                  if (!humanLegal.contains(card)) {
+                      setStatus("Illegal card. Play a lead, trump or wizard card if available.");
+                      return;
+                  }
+                  for (Hand hand : hands) hand.setTouchEnabled(false);
+                  humanLegal = List.of();
+                  selected = card;
+              }
 			    };
-		 hands[0].addCardListener(cardListener);
+		 for (Hand hand : hands) { hand.addCardListener(cardListener); hand.setTouchEnabled(false); }
 		 cardListenerInstalled = true;
 		}
 		 // graphics
@@ -215,23 +232,23 @@ private void updateWizardLabel(int round) {
         wizardLabelActor = null;
     }
     Rank wizardRank = wizardRanks.get(round);
-    if (wizardRank == null) return;
+    if (!(rules instanceof ThroneBreakerRules) || wizardRank == null) return;
     wizardLabelActor = new TextActor("WIZARD: " + wizardRank,
             Color.WHITE, bgColor, new Font("SansSerif", Font.BOLD, 18));
     addActor(wizardLabelActor, new Location(530, 80));
 }
 
-private void loadScriptedMoves(java.util.Properties properties) {
+private void loadScriptedMoves(Properties properties) {
     for (int i = 0; i < nbPlayers; i++) {
         String moves = properties.getProperty("Player" + i + ".moves");
         if (moves != null && !moves.isBlank()) {
-            scriptedMoves.put(i, new java.util.ArrayDeque<>(java.util.Arrays.asList(moves.split(","))));
+            scriptedMoves.put(i, new ArrayDeque<>(Arrays.asList(moves.split(","))));
         }
     }
 }
 
 private Card nextScriptedCard(int player, Hand hand) {
-    java.util.Deque<String> queue = scriptedMoves.get(player);
+    Deque<String> queue = scriptedMoves.get(player);
     if (queue == null || queue.isEmpty()) {
         return null;
     }
@@ -240,7 +257,7 @@ private Card nextScriptedCard(int player, Hand hand) {
 }
 
 private static Card findCardByCode(Hand hand, String code) {
-    String[] parts = code.trim().split("-");
+    if (code == null) return null; String[] parts = code.trim().split("-"); if (parts.length != 2) return null;
     for (Card card : hand.getCardList()) {
         if (card.getSuit().toString().equalsIgnoreCase(parts[0]) && card.getRank().toString().equalsIgnoreCase(parts[1])) {
             return card;
@@ -254,152 +271,98 @@ private boolean isAiPlayer(int player) {
 }
 
 private Card chooseAiCard(int player, int round, Hand hand, Suit trump, Suit lead) {
-    if (!isAiPlayer(player) || aiRequestedRound == round) return null;
-    aiRequestedRound = round;
-    List<String> handCodes = new ArrayList<>();
-    for (Card card : hand.getCardList()) handCodes.add(card.toString());
+    if (aiRequestedRound == round) return null;
+    aiRequestedRound = round; // Shared game budget: even failed attempts consume this round's request.
     Optional<String> suggestion = openRouterClient.suggestCard(
-            handCodes, trump.name(), lead == null ? null : lead.name(),
-            new ArrayList<>(currentPlayedCards), scores.clone());
-    if (suggestion.isEmpty()) return null;
-    Card proposed = findCardByCode(hand, suggestion.get());
-    if (proposed == null) return null;
-    return legalCards(hand, trump, lead).contains(proposed) ? proposed : null;
+            hand.getCardList().stream().map(Card::toString).toList(), trump.name(),
+            lead == null ? null : lead.name(), new ArrayList<>(currentPlayedCards), scores.clone(),
+            rules instanceof ThroneBreakerRules ? "THRONE_BREAKER" : "NORMAL",
+            activeWizard == null ? null : activeWizard.name(),
+            legalCards(hand, trump, lead).stream().map(Card::toString).toList(),
+            new ArrayList<>(history));
+    Card proposed = suggestion.isEmpty() ? null : findCardByCode(hand, suggestion.get());
+    return proposed != null && legalCards(hand, trump, lead).contains(proposed) ? proposed : null;
 }
 
 private List<Card> legalCards(Hand hand, Suit trump, Suit lead) {
-    if (lead == null) return new ArrayList<>(hand.getCardList());
-    List<Card> leadCards = hand.getCardsWithSuit(lead);
-    if (!leadCards.isEmpty()) return leadCards;
-    List<Card> trumpCards = hand.getCardsWithSuit(trump);
-    return trumpCards.isEmpty() ? new ArrayList<>(hand.getCardList()) : trumpCards;
+    return rules.legal(hand.getCardList(), trump, lead, activeWizard);
 }
 
-private Card randomLegalCard(Hand hand, Suit trump, Suit lead) {
-    List<Card> legal = legalCards(hand, trump, lead);
-    return legal.get(random.nextInt(legal.size()));
-}
-
-private Optional<Integer> playRound(int round, Suit trumps, int leadPlayer) {  // Returns winner, if any
-	// Trump is selected once for the whole game and passed into every round.
-	    final Actor trumpsActor = new Actor("sprites/"+trumpImage[trumps.ordinal()]);
-	    addActor(trumpsActor, trumpsActorLocation);
-	    updateWizardLabel(round);
-	    gameCallback.roundStarted(round, trumps);
-	    currentPlayedCards.clear();
-	// End trump suit
-	Hand trick;
-	int winner;
-	Card winningCard;
-	Suit lead;
-	int nextPlayer = leadPlayer;
-	// A round is one trick. Cards left in each hand remain for later rounds.
-	for (int i = 0; i < 1; i++) {
-		String source = "RANDOM";
-		trick = new Hand(deck);
-    	selected = nextScriptedCard(nextPlayer, hands[nextPlayer]);
-		if (selected == null) {
-		    if (isAiPlayer(nextPlayer)) {
-				selected = chooseAiCard(nextPlayer, round, hands[nextPlayer], trumps, null);
-				if (selected == null) {
-					selected = randomCard(hands[nextPlayer]);
-					source = "AI_FALLBACK";
-				} else {
-					source = "AI";
-				}
-		    } else if (0 == nextPlayer && !autoPlayer0) {  // Select lead depending on player type
-				source = "HUMAN";
-        		hands[0].setTouchEnabled(true);
-        		setStatus("Player 0 double-click on card to lead.");
-        		while (null == selected) delay(100);
+private Optional<Integer> playRound(int round, Suit trump, int leadPlayer) {
+    if (trumpActor != null) removeActor(trumpActor);
+    trumpActor = new Actor("sprites/" + trumpImage[trump.ordinal()]);
+    addActor(trumpActor, trumpsActorLocation);
+    activeWizard = rules instanceof ThroneBreakerRules
+            ? wizardRanks.computeIfAbsent(round, key -> randomEnum(Rank.class)) : null;
+    updateWizardLabel(round);
+    gameCallback.roundStarted(round, trump);
+    if (activeWizard != null) gameCallback.writeString("[Round " + round + "] WizardRank: " + activeWizard);
+    currentPlayedCards.clear();
+    trickCards.clear();
+    Hand trick = new Hand(deck);
+    Suit lead = null;
+    for (int turn = 0; turn < nbPlayers; turn++) {
+        int player = (leadPlayer + turn) % nbPlayers;
+        Hand hand = hands[player];
+        if (hand.isEmpty()) throw new IllegalStateException("Not enough cards for NumberOfRounds");
+        String source = "RANDOM";
+        Card choice = nextScriptedCard(player, hand);
+        // Scripted replay is authoritative for the supplied deterministic marking scenarios.
+        if (choice == null) {
+            if (isAiPlayer(player)) {
+                setStatus("Player " + player + " requesting AI advice...");
+                choice = chooseAiCard(player, round, hand, trump, lead);
+                source = choice == null ? "AI_FALLBACK" : "AI";
+                if (choice == null) choice = fallback.choose(hand.getCardList(), trickCards, rules, trump, lead, activeWizard);
+            } else if ("HEURISTIC".equalsIgnoreCase(playerTypes[player])) {
+                source = "HEURISTIC";
+                choice = bots[player].choose(hand.getCardList(), trickCards, rules, trump, lead, activeWizard);
+            } else if ("HUMAN".equalsIgnoreCase(playerTypes[player]) && !(player == 0 && autoPlayer0)) {
+                source = "HUMAN";
+                selected = null;
+                humanLegal = List.copyOf(legalCards(hand, trump, lead));
+                hand.setTouchEnabled(true);
+                setStatus("Player " + player + ": double-click a legal card.");
+                while (selected == null) delay(30);
+                choice = selected;
             } else {
-        		setStatusText("Player " + nextPlayer + " thinking...");
-	                delay(simulationPeriod);
-                selected = randomCard(hands[nextPlayer]);
-			}
+                delay(simulationPeriod);
+                List<Card> legal = legalCards(hand, trump, lead);
+                choice = legal.get(random.nextInt(legal.size()));
+            }
         }
-		gameCallback.cardPlayed(round, nextPlayer, selected, source);
-        // Lead with selected card
-	        trick.setView(this, new RowLayout(trickLocation, (trick.getNumberOfCards()+2)*trickWidth));
-			trick.draw();
-			selected.setVerso(false);
-			// No restrictions on the card being lead
-			lead = (Suit) selected.getSuit();
-			selected.transfer(trick, true); // transfer to trick (includes graphic effect)
-			currentPlayedCards.add(selected.toString());
-			winner = nextPlayer;
-			winningCard = selected;
-		// End Lead
-		for (int j = 1; j < nbPlayers; j++) {
-			if (++nextPlayer >= nbPlayers) nextPlayer = 0;  // From last back to first
-			source = "RANDOM";
-			selected = nextScriptedCard(nextPlayer, hands[nextPlayer]);
-	        if (selected == null) {
-	            if (isAiPlayer(nextPlayer)) {
-				selected = chooseAiCard(nextPlayer, round, hands[nextPlayer], trumps, lead);
-				if (selected == null) {
-					selected = randomLegalCard(hands[nextPlayer], trumps, lead);
-					source = "AI_FALLBACK";
-				} else {
-					source = "AI";
-				}
-	            } else if (0 == nextPlayer && !autoPlayer0) {
-				source = "HUMAN";
-		    		hands[0].setTouchEnabled(true);
-		    		setStatus("Player 0 double-click on card to follow.");
-		    		while (null == selected) delay(100);
-		        } else {
-			        setStatusText("Player " + nextPlayer + " thinking...");
-			        delay(simulationPeriod);
-			        selected = randomCard(hands[nextPlayer]);
-		        }
-	        }
-			gameCallback.cardPlayed(round, nextPlayer, selected, source);
-	        // Follow with selected card
-		        trick.setView(this, new RowLayout(trickLocation, (trick.getNumberOfCards()+2)*trickWidth));
-				trick.draw();
-				selected.setVerso(false);  // In case it is upside down
-				// Check: Following card must follow suit if possible
-					if (selected.getSuit() != lead && hands[nextPlayer].getNumberOfCardsWithSuit(lead) > 0) {
-						 // Rule violation
-						 String violation = "Follow rule broken by player " + nextPlayer + " attempting to play " + selected;
-						 if (enforceRules) 
-							 try {
-								 throw(new BrokeRuleException(violation));
-								} catch (BrokeRuleException e) {
-									e.printStackTrace();
-									System.exit(0);
-								}  
-					 }
-				// End Check
-					 selected.transfer(trick, true); // transfer to trick (includes graphic effect)
-					 currentPlayedCards.add(selected.toString());
-					 if ( // beat current winner with higher card
-					 (selected.getSuit() == winningCard.getSuit() && rankGreater(selected, winningCard)) ||
-					  // trumped when non-trump was winning
-					 (selected.getSuit() == trumps && winningCard.getSuit() != trumps)) {
-					 winner = nextPlayer;
-					 winningCard = selected;
-				 }
-			// End Follow
-		}
-		nextPlayer = winner;
-		gameCallback.roundWinner(round, winner);
-		setStatusText("Player " + nextPlayer + " wins trick.");
-		scores[nextPlayer]++;
-		updateScore(nextPlayer);
-		gameCallback.roundScores(round, scores);
-		delay(trickDelay);
-		trick.setView(this, new RowLayout(hideLocation, 0));
-		trick.draw();
-	}
-	return Optional.of(nextPlayer);
+        gameCallback.cardPlayed(round, player, choice, source);
+        if (lead == null) lead = (Suit) choice.getSuit();
+        trickCards.add(choice);
+        currentPlayedCards.add("P" + player + ":" + choice);
+        trick.setView(this, new RowLayout(trickLocation, (trick.getNumberOfCards() + 2) * trickWidth));
+        trick.draw();
+        choice.setVerso(false);
+        choice.transfer(trick, true);
+    }
+    int winner = (leadPlayer + rules.winner(trickCards, trump, lead, activeWizard)) % nbPlayers;
+    boolean revolution = rules.revolution(trickCards);
+    gameCallback.writeString("[Round " + round + "] Winner: Player " + winner + (revolution ? " Revolution" : ""));
+    scores[winner]++;
+    updateScore(winner);
+    gameCallback.roundScores(round, scores);
+    history.add("Round " + round + ": " + String.join(",", currentPlayedCards));
+    setStatus("Player " + winner + " wins trick" + (revolution ? " (Revolution)." : "."));
+    delay(trickDelay);
+    trick.setView(this, new RowLayout(hideLocation, 0));
+    trick.draw();
+    return Optional.of(winner);
 }
-
-  public Game(GameCallback gameCallback, java.util.Properties properties)
+  public Game(GameCallback gameCallback, Properties properties)
   {
     super(700, 700, 30);
     this.gameCallback = gameCallback;
+    String mode = properties.getProperty("Mode", "NORMAL");
+    this.rules = "THRONE_BREAKER".equalsIgnoreCase(mode) ? new ThroneBreakerRules() : new NormalRules();
+    for (int i = 0; i < nbPlayers; i++) {
+        bots[i] = new HeuristicBot(properties.getProperty("Player" + i + ".filter", "NAIVE"),
+                properties.getProperty("Player" + i + ".selection", "EFFICIENT"));
+    }
     this.nbStartCards = Integer.parseInt(properties.getProperty("StartCards", "13"));
     this.numberOfRounds = Integer.parseInt(properties.getProperty("NumberOfRounds", "3"));
     this.winningScore = Integer.parseInt(properties.getProperty("WinningScore", "24"));
@@ -431,12 +394,12 @@ private Optional<Integer> playRound(int round, Suit trumps, int leadPlayer) {  /
     initScore();
   }
 
-  private static Suit resolveTrump(java.util.Properties properties) {
+  private static Suit resolveTrump(Properties properties) {
     String trump = properties.getProperty("Trump");
     return trump == null || trump.isBlank() ? null : Suit.valueOf(trump.trim().toUpperCase());
   }
 
-  private static int resolveLeadPlayer(java.util.Properties properties) {
+  private static int resolveLeadPlayer(Properties properties) {
     String lead = properties.getProperty("Deal.leadPlayer");
     if (lead == null || lead.isBlank()) return -1;
     int player = Integer.parseInt(lead.trim());
@@ -444,13 +407,13 @@ private Optional<Integer> playRound(int round, Suit trumps, int leadPlayer) {  /
     return player;
   }
 
-  private static int resolvePositivePeriod(java.util.Properties properties, String key, int defaultValue) {
+  private static int resolvePositivePeriod(Properties properties, String key, int defaultValue) {
     int value = Integer.parseInt(properties.getProperty(key, String.valueOf(defaultValue)).trim());
     if (value <= 0) throw new IllegalArgumentException(key + " must be positive");
     return value;
   }
 
-  private static int resolveNonNegativePeriod(java.util.Properties properties, String key, int defaultValue) {
+  private static int resolveNonNegativePeriod(Properties properties, String key, int defaultValue) {
     int value = Integer.parseInt(properties.getProperty(key, String.valueOf(defaultValue)).trim());
     if (value < 0) throw new IllegalArgumentException(key + " must not be negative");
     return value;
@@ -468,7 +431,10 @@ private Optional<Integer> playRound(int round, Suit trumps, int leadPlayer) {  /
     }
     delay(gameOverDelay);
     addActor(new Actor("sprites/gameover.gif"), textLocation);
-    String result = "GameOver Winner: Player " + winner.get();
+    int maximum = Arrays.stream(scores).max().orElse(0);
+    StringJoiner winners = new StringJoiner(",");
+    for (int player = 0; player < nbPlayers; player++) if (scores[player] == maximum) winners.add(String.valueOf(player));
+    String result = "GameOver Winner: Player " + winners;
     setStatusText(result);
     gameCallback.endOfGame(result);
     refresh();
