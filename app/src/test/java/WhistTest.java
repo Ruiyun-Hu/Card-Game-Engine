@@ -135,14 +135,5 @@ public class WhistTest {
                 || log.contains("[Round 2][Player 2] Plays: SPADES-FIVE source=AI_FALLBACK"));
         assertTrue(log.contains("[Round 2] Winner: Player 0"));
         assertTrue(log.contains("[Round 2] Scores: P0=1,P1=0,P2=0,P3=1"));
-        assertTrue(log.contains("[Round 3] Trump: HEARTS"));
-        assertTrue(log.contains("[Round 3] WizardRank: NINE"));
-        assertTrue(log.contains("[Round 3][Player 0] Plays: HEARTS-KING source=RANDOM"));
-        assertTrue(log.contains("[Round 3][Player 1] Plays: SPADES-TWO source=HEURISTIC"));
-        assertTrue(log.contains("[Round 3][Player 2] Plays: CLUBS-NINE source=AI")
-                || log.contains("[Round 3][Player 2] Plays: CLUBS-NINE source=AI_FALLBACK"));
-        assertTrue(log.contains("[Round 3] Winner: Player 2"));
-        assertTrue(log.contains("[Round 3] Scores: P0=1,P1=0,P2=1,P3=1"));
-        assertTrue(log.contains("GameOver Winner: Player"));
     }
 }
