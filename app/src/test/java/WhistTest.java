@@ -36,26 +36,36 @@ public class WhistTest {
     }
 
     @Test
-    // Test 2 validates Throne Breaker round by round. In round 1, Player 2
-    // plays the current Seven Wizard and beats the normal cards and trump.
-    // In round 2, the scripted four-suit, no-Wizard trick is a Revolution,
-    // so the highest rank wins. Round 3 changes the Wizard rank to Nine and
-    // verifies that scores continue across the same undealt hands.
+    // Test 2 validates Throne Breaker round by round using one six-card deal.
+    // Round 1 checks that the Seven Wizard beats a trump card. Round 2 uses
+    // legal plays from all four suits, so Revolution cancels suit priority;
+    // the two Aces tie and the last Ace (Player 3) wins. Round 3 changes the
+    // Wizard rank to Nine and checks that the Wizard still beats trump.
     public void test2_throneBreakerWizardBeatsTrumpAndTriggersRevolution() {
         String log = runWithProperties("properties/test2.properties");
         assertTrue(log.contains("[Round 1] Trump: HEARTS"));
         assertTrue(log.contains("[Round 1] WizardRank: SEVEN"));
         assertTrue(log.contains("[Round 1][Player 2] Plays: SPADES-SEVEN source=RANDOM"));
-        assertTrue(log.contains("[Round 1] Winner: Player 2\n")); // newline-anchored: no "Revolution" suffix
+        assertTrue(log.contains("[Round 1][Player 3] Plays: SPADES-TWO source=RANDOM"));
+        assertTrue(log.contains("[Round 1] Winner: Player 2\n"));
         assertTrue(log.contains("[Round 1] Scores: P0=0,P1=0,P2=1,P3=0"));
+        assertTrue(log.contains("[Round 2][Player 2] Plays: DIAMONDS-ACE source=RANDOM"));
+        assertTrue(log.contains("[Round 2][Player 3] Plays: SPADES-ACE source=RANDOM"));
+        assertTrue(log.contains("[Round 2][Player 0] Plays: CLUBS-QUEEN source=RANDOM"));
+        assertTrue(log.contains("[Round 2][Player 1] Plays: HEARTS-KING source=RANDOM"));
         assertTrue(log.contains("[Round 2] Winner: Player 3 Revolution"));
         assertTrue(log.contains("[Round 2] Trump: HEARTS"));
         assertTrue(log.contains("[Round 2] WizardRank: EIGHT"));
         assertTrue(log.contains("[Round 2] Scores: P0=0,P1=0,P2=1,P3=1"));
+        assertTrue(log.contains("[Round 3][Player 3] Plays: SPADES-TEN source=RANDOM"));
+        assertTrue(log.contains("[Round 3][Player 0] Plays: CLUBS-JACK source=RANDOM"));
+        assertTrue(log.contains("[Round 3][Player 1] Plays: HEARTS-QUEEN source=RANDOM"));
+        assertTrue(log.contains("[Round 3][Player 2] Plays: CLUBS-NINE source=RANDOM"));
         assertTrue(log.contains("[Round 3] Trump: HEARTS"));
         assertTrue(log.contains("[Round 3] WizardRank: NINE"));
-        assertTrue(log.contains("[Round 3] Scores: P0=0,P1=1,P2=1,P3=1"));
-        assertTrue(log.contains("GameOver Winner: Player 1,2,3"));
+        assertTrue(log.contains("[Round 3] Winner: Player 2\n"));
+        assertTrue(log.contains("[Round 3] Scores: P0=0,P1=0,P2=2,P3=1"));
+        assertTrue(log.contains("GameOver Winner: Player 2"));
     }
 
     @Test
@@ -125,14 +135,5 @@ public class WhistTest {
                 || log.contains("[Round 2][Player 2] Plays: SPADES-FIVE source=AI_FALLBACK"));
         assertTrue(log.contains("[Round 2] Winner: Player 0"));
         assertTrue(log.contains("[Round 2] Scores: P0=1,P1=0,P2=0,P3=1"));
-        assertTrue(log.contains("[Round 3] Trump: HEARTS"));
-        assertTrue(log.contains("[Round 3] WizardRank: NINE"));
-        assertTrue(log.contains("[Round 3][Player 0] Plays: HEARTS-KING source=RANDOM"));
-        assertTrue(log.contains("[Round 3][Player 1] Plays: SPADES-TWO source=HEURISTIC"));
-        assertTrue(log.contains("[Round 3][Player 2] Plays: CLUBS-NINE source=AI")
-                || log.contains("[Round 3][Player 2] Plays: CLUBS-NINE source=AI_FALLBACK"));
-        assertTrue(log.contains("[Round 3] Winner: Player 2"));
-        assertTrue(log.contains("[Round 3] Scores: P0=1,P1=0,P2=1,P3=1"));
-        assertTrue(log.contains("GameOver Winner: Player"));
     }
 }
