@@ -1,5 +1,7 @@
-package game;
+package game.rules;
 import ch.aplu.jcardgame.Card;
+import game.Game;
+
 import java.util.*;
 public final class ThroneBreakerRules extends NormalRules {
     @Override public boolean wizard(Card card, Game.Suit trump, Game.Rank rank) {

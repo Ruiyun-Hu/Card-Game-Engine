@@ -1,5 +1,8 @@
-package game;
+package game.bot;
 import ch.aplu.jcardgame.Card;
+import game.Game;
+import game.rules.GameRules;
+
 import java.util.*;
 
 /** Independent filtering and selection strategies, also reused by AI fallback. */

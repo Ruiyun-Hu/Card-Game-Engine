@@ -1,6 +1,8 @@
-package game;
+package game.rules;
 
 import ch.aplu.jcardgame.Card;
+import game.Game;
+
 import java.util.*;
 
 /** Strategy for legality and ordered trick resolution. */

@@ -4,7 +4,13 @@ import ch.aplu.jcardgame.*;
 import ch.aplu.jgamegrid.*;
 import game.ai.EnvironmentFile;
 import game.ai.OpenRouterClient;
-import game.ai.LlmCardAdvisor;
+import game.ai.AiBotFacade;
+import game.ai.AiTurnContext;
+import game.ai.AiDecision;
+import game.bot.HeuristicBot;
+import game.rules.GameRules;
+import game.rules.NormalRules;
+import game.rules.ThroneBreakerRules;
 
 import java.awt.Color;
 import java.awt.Font;
@@ -81,8 +87,7 @@ public class Game extends CardGame {
   private final String dealCardsSpec;
   private final Map<Integer, Rank> wizardRanks = new HashMap<>();
   private final String[] playerTypes = new String[nbPlayers];
-  private final LlmCardAdvisor openRouterClient;
-  private int aiRequestedRound = -1;
+  private final AiBotFacade aiBotFacade;
   private final List<String> currentPlayedCards = new ArrayList<>();
   private Hand[] hands;
   private boolean handsInitialised;
@@ -126,7 +131,6 @@ private volatile Card selected;
 private volatile List<Card> humanLegal = List.of();
 private final GameRules rules;
 private final HeuristicBot[] bots = new HeuristicBot[4];
-private final HeuristicBot fallback = new HeuristicBot("NAIVE", "EFFICIENT");
 private final List<Card> trickCards = new ArrayList<>();
 private final List<String> history = new ArrayList<>();
 private Rank activeWizard;
@@ -270,20 +274,6 @@ private boolean isAiPlayer(int player) {
     return "AI".equalsIgnoreCase(playerTypes[player]);
 }
 
-private Card chooseAiCard(int player, int round, Hand hand, Suit trump, Suit lead) {
-    if (aiRequestedRound == round) return null;
-    aiRequestedRound = round; // Shared game budget: even failed attempts consume this round's request.
-    Optional<String> suggestion = openRouterClient.suggestCard(
-            hand.getCardList().stream().map(Card::toString).toList(), trump.name(),
-            lead == null ? null : lead.name(), new ArrayList<>(currentPlayedCards), scores.clone(),
-            rules instanceof ThroneBreakerRules ? "THRONE_BREAKER" : "NORMAL",
-            activeWizard == null ? null : activeWizard.name(),
-            legalCards(hand, trump, lead).stream().map(Card::toString).toList(),
-            new ArrayList<>(history));
-    Card proposed = suggestion.isEmpty() ? null : findCardByCode(hand, suggestion.get());
-    return proposed != null && legalCards(hand, trump, lead).contains(proposed) ? proposed : null;
-}
-
 private List<Card> legalCards(Hand hand, Suit trump, Suit lead) {
     return rules.legal(hand.getCardList(), trump, lead, activeWizard);
 }
@@ -311,9 +301,12 @@ private Optional<Integer> playRound(int round, Suit trump, int leadPlayer) {
         if (choice == null) {
             if (isAiPlayer(player)) {
                 setStatus("Player " + player + " requesting AI advice...");
-                choice = chooseAiCard(player, round, hand, trump, lead);
-                source = choice == null ? "AI_FALLBACK" : "AI";
-                if (choice == null) choice = fallback.choose(hand.getCardList(), trickCards, rules, trump, lead, activeWizard);
+                AiDecision decision = aiBotFacade.chooseCard(new AiTurnContext(
+                        round, hand.getCardList(), trickCards, trump, lead, activeWizard,
+                        scores, rules instanceof ThroneBreakerRules ? "THRONE_BREAKER" : "NORMAL",
+                        currentPlayedCards, history));
+                choice = decision.card();
+                source = decision.source();
             } else if ("HEURISTIC".equalsIgnoreCase(playerTypes[player])) {
                 source = "HEURISTIC";
                 choice = bots[player].choose(hand.getCardList(), trickCards, rules, trump, lead, activeWizard);
@@ -374,7 +367,10 @@ private Optional<Integer> playRound(int round, Suit trump, int leadPlayer) {
     String apiKey = EnvironmentFile.get("AI.apiKeyEnv");
     String model = properties.getProperty("AI.model", "@preset/assignment");
     int aiTimeout = Integer.parseInt(properties.getProperty("AI.timeoutMs", "120000"));
-    this.openRouterClient = new OpenRouterClient(apiKey, model, aiTimeout);
+    this.aiBotFacade = new AiBotFacade(
+            new OpenRouterClient(apiKey, model, aiTimeout),
+            rules,
+            new HeuristicBot("NAIVE", "EFFICIENT"));
     this.simulationPeriod = resolvePositivePeriod(properties, "Simulation.period", 300);
     this.trickDelay = resolveNonNegativePeriod(properties, "Trick.delay", 600);
     this.gameOverDelay = resolveNonNegativePeriod(properties, "GameOver.delay", 1000);
