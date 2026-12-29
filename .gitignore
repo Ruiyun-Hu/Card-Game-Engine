@@ -33,3 +33,7 @@ dist/
 # Gradle
 .idea/**/gradle.xml
 .idea/**/libraries
+
+.env
+.env.*
+!.env.example
